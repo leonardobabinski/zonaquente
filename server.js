@@ -34,6 +34,7 @@ function inventario(p){ p.prim=null; p.arma='pistola'; p.colete=false; p.mun={pi
 function nascer(p, i=0){
   if(!p.vivo) inventario(p);
   const s = NASCE[p.time];
+  p.hist=[];
   Object.assign(p,{vivo:true, vida:100, x:s.x+((i%5)-2)*1.4, y:0, z:s.z+Math.floor(i/5)*1.4, yaw:s.yaw, recarga:0, acao:0, usando:false});
   for(const a in p.mun) p.mun[a]=municao(a);
   env(p,{t:'nascer', x:p.x, z:p.z, yaw:p.yaw});
@@ -80,19 +81,22 @@ function raioCaixa(o,d,min,max){
 
 function atirar(p, d){
   const arma=ARMAS[p.arma], m=p.mun[p.arma], t=agora();
-  if(!p.vivo || fase==='compra' || p.recarga || t<(p.proxTiro||0) || m.pente<=0) return;
+  if(!p.vivo || fase==='compra' || p.recarga || (p.proxTiro||0)-t>0.25 || m.pente<=0) return;
   if(!Array.isArray(d) || d.length!==3 || !d.every(Number.isFinite)) return;
   const n=Math.hypot(...d); if(n<0.5) return;
   d=d.map(v=>v/n);
-  m.pente--; p.proxTiro=t+arma.cad*0.85;
+  m.pente--; p.proxTiro=Math.max(p.proxTiro||0, t-0.02)+arma.cad*0.9;
+  // alvos voltam para onde o atirador os via (ida e volta + suavização)
+  const quando=t-Math.min(0.35, (p.lat||0)+0.1);
   const o=[p.x, p.y+1.6, p.z];
   let dist=100;
   for(const [x,z,w,pr,h] of CAIXAS) dist=Math.min(dist, raioCaixa(o,d,[x-w/2,0,z-pr/2],[x+w/2,h,z+pr/2]));
   let alvo=null, cabeca=false;
   for(const q of jogadores.values()){
     if(q===p || !q.vivo || q.time===p.time) continue;
-    const corpo=raioCaixa(o,d,[q.x-0.4,q.y,q.z-0.4],[q.x+0.4,q.y+1.4,q.z+0.4]);
-    const topo=raioCaixa(o,d,[q.x-0.22,q.y+1.4,q.z-0.22],[q.x+0.22,q.y+1.85,q.z+0.22]);
+    const a=q.hist?.findLast(r=>r.t<=quando) || q.hist?.[0] || q;
+    const corpo=raioCaixa(o,d,[a.x-0.4,a.y,a.z-0.4],[a.x+0.4,a.y+1.4,a.z+0.4]);
+    const topo=raioCaixa(o,d,[a.x-0.22,a.y+1.4,a.z-0.22],[a.x+0.22,a.y+1.85,a.z+0.22]);
     const h=Math.min(corpo,topo);
     if(h<dist){ dist=h; alvo=q; cabeca=topo<=corpo; }
   }
@@ -119,6 +123,10 @@ function comprar(p, item){
 
 wss.on('connection', ws=>{
   let p=null;
+  let enviado=0;
+  const medir=setInterval(()=>{ if(ws.readyState===1){ enviado=Date.now(); ws.ping(); } },1000);
+  ws.on('pong',()=>{ if(p) p.lat=(Date.now()-enviado)/1000; });
+  ws.on('close',()=>clearInterval(medir));
   ws.on('message', bruto=>{
     let m; try{ m=JSON.parse(bruto); }catch{ return; }
     if(!m || typeof m!=='object') return;
@@ -157,6 +165,7 @@ wss.on('connection', ws=>{
 
 function ciclo(){
   const t=agora();
+  for(const p of jogadores.values()){ (p.hist||=[]).push({t,x:p.x,y:p.y,z:p.z}); if(p.hist.length>12) p.hist.shift(); }
   const completo = time('atk').length && time('def').length;
   if(!completo && fase!=='aquecer'){ fase='aquecer'; bomba=null; placar.atk=placar.def=0; }
   if(completo && fase==='aquecer'){

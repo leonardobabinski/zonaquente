@@ -120,19 +120,33 @@ const volume = (x,z)=> 0.12/(1+Math.hypot(x-eu.x,z-eu.z)/8);
 function receber(m){
   if(m.t==='ola'){ meuId=m.id; meuTime=m.time; }
   else if(m.t==='nascer'){ Object.assign(eu,{x:m.x,z:m.z,y:0,vy:0,yaw:m.yaw,pitch:0}); zoom=false; }
-  else if(m.t==='estado'){ est=m; hud(); }
+  else if(m.t==='estado'){
+    // não deixa uma resposta atrasada "devolver" balas já disparadas
+    if(performance.now()<previsto.ate && m.eu.arma===previsto.arma && !m.eu.recarregando) m.eu.mun.pente=Math.min(m.eu.mun.pente,previsto.pente);
+    est=m; hud(); }
   else if(m.t==='aviso') aviso(m.texto);
   else if(m.t==='morte') aviso(m.k?`${m.k} ${m.cabeca?'◉':'▸'} ${m.v}`:`${m.v} morreu`, 'feed');
   else if(m.t==='acerto'){ $('mira').classList.add('acerto'); setTimeout(()=>$('mira').classList.remove('acerto'),120); som(m.cabeca?1400:900,.08,.08,'sine'); }
   else if(m.t==='dano'){ $('dano').style.opacity=1; setTimeout(()=>$('dano').style.opacity=0,150); }
   else if(m.t==='boom') som(120,1.5,.4,'sawtooth');
-  else if(m.t==='tiro'){
-    som(m.id===meuId?320:240, .12, m.id===meuId?.1:volume(m.o[0],m.o[2]));
-    const ini=new THREE.Vector3(...m.o); ini.y-=.2;
-    const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([ini,new THREE.Vector3(...m.f)]), new THREE.LineBasicMaterial({color:0xffe28a}));
-    cena.add(l); setTimeout(()=>{ cena.remove(l); l.geometry.dispose(); l.material.dispose(); },60);
-  }
+  else if(m.t==='tiro' && m.id!==meuId){ som(240,.12,volume(m.o[0],m.o[2])); rastro(new THREE.Vector3(...m.o), new THREE.Vector3(...m.f)); }
 }
+
+function rastro(ini, fim){
+  ini.y-=.2;
+  const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints([ini,fim]), new THREE.LineBasicMaterial({color:0xffe28a}));
+  cena.add(l); setTimeout(()=>{ cena.remove(l); l.geometry.dispose(); l.material.dispose(); },60);
+}
+// onde o tiro bate no cenário, só para desenhar o rastro (o acerto é decidido no servidor)
+const caixas3 = CAIXAS.map(([x,z,w,p,h])=>new THREE.Box3(new THREE.Vector3(x-w/2,0,z-p/2), new THREE.Vector3(x+w/2,h,z+p/2)));
+function alcance(o,d){
+  const raio=new THREE.Ray(o,d), p=new THREE.Vector3(); let dist=60;
+  for(const c of caixas3) if(raio.intersectBox(c,p)) dist=Math.min(dist,o.distanceTo(p));
+  return raio.at(dist,new THREE.Vector3());
+}
+const clarao = new THREE.Mesh(new THREE.BoxGeometry(.09,.09,.09), new THREE.MeshBasicMaterial({color:0xffd24a}));
+clarao.position.set(.22,-.2,-1.12); clarao.visible=false; cam.add(clarao);
+let previsto={ate:0}, pedido=0;
 
 function hud(){
   const e=est.eu, r=Math.ceil(est.resto);
@@ -180,7 +194,7 @@ addEventListener('keydown', e=>{
     else if(est.eu.vivo && (est.fase==='compra'||est.fase==='aquecer')){ $('compra').style.display='block'; loja(); }
   }
   else if(lojaAberta && ITENS[n-1]) enviar({t:'comprar', item:ITENS[n-1]});
-  else if(n===1||n===2){ zoom=false; enviar({t:'arma', slot:n}); }
+  else if(n===1||n===2){ zoom=false; pedido=0; previsto.ate=0; enviar({t:'arma', slot:n}); }
   else if(e.code==='KeyR'){ zoom=false; enviar({t:'recarregar'}); }
   else if(e.code==='KeyE') enviar({t:'usar', v:true});
 });
@@ -205,7 +219,9 @@ addEventListener('contextmenu', e=>e.preventDefault());
 
 function disparar(){
   const e=est?.eu, t=performance.now()/1000;
-  if(!e?.vivo || t<proxTiro || e.recarregando || est.fase==='compra') return;
+  if(!e?.vivo || e.recarregando || est.fase==='compra') return;
+  if(t<proxTiro){ if(proxTiro-t<0.15) pedido=proxTiro+0.1; return; }   // guarda o clique adiantado
+  pedido=0;
   const a=ARMAS[e.arma];
   if(e.mun.pente<=0){ enviar({t:'recarregar'}); return; }
   proxTiro=t+a.cad;
@@ -214,6 +230,11 @@ function disparar(){
   if(e.arma==='precisao'&&!zoom) abre=0.08;
   const d=new THREE.Vector3((Math.random()-.5)*abre*2,(Math.random()-.5)*abre*2,-1).normalize().applyQuaternion(cam.quaternion);
   enviar({t:'tiro', d:[d.x,d.y,d.z]});
+  som(320,.12,.1);
+  const olho=new THREE.Vector3(eu.x,eu.y+1.6,eu.z); rastro(olho, alcance(olho,d));
+  clarao.visible=true; setTimeout(()=>clarao.visible=false,45);
+  e.mun.pente--; previsto={arma:e.arma, pente:e.mun.pente, ate:performance.now()+600};
+  $('arma').firstChild.textContent=`${e.mun.pente} / ${e.mun.reserva}`;
   eu.pitch+=a.auto?0.006:0.012; mao.position.z=0.05;
 }
 
@@ -259,7 +280,7 @@ function quadro(agora){
   const vivo=est.eu.vivo;
   if(vivo){
     mover(dt);
-    if(atirando && ARMAS[est.eu.arma].auto) disparar();
+    if((atirando && ARMAS[est.eu.arma].auto) || (pedido && agora/1000>=proxTiro && agora/1000<pedido)) disparar();
     if(agora-envio>45){ enviar({t:'pos',x:eu.x,y:eu.y,z:eu.z,yaw:eu.yaw}); envio=agora; }
   }
   for(const j of est.lista){
