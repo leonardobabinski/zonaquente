@@ -1,0 +1,7 @@
+services:
+  - type: web
+    name: zonaquente
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
